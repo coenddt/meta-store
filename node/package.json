@@ -28,6 +28,6 @@
   },
   "dependencies": {
     "mongodb": "^6.21.0",
-    "nodejs-store": "^3.3.0"
+    "nodejs-store": "^5.1.3"
   }
 }

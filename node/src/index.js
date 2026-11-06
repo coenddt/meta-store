@@ -52,11 +52,6 @@ function containsFunction(value, seen = new Set()) {
 function mapError(err) {
   const message = err && err.message != null ? String(err.message) : null;
   const code = (err && (err.code || err.name)) || 'INTERNAL';
-  // 定义即数据：含函数值的 defn 不可持久化（spec/00）。宿主拒绝时文案含「不可持久化」，
-  // 控制面必须映射 400，禁止落 500 —— 否则调用方无法区分「输入非法」与「服务故障」。
-  if (message && message.includes('不可持久化')) {
-    return { status: 400, code: 'BAD_REQUEST', message };
-  }
   if (message && message.startsWith('ERR_PERMISSION:')) {
     return { status: 403, code: 'PERMISSION', message };
   }
@@ -71,12 +66,25 @@ function mapError(err) {
   if (code === 'INVALID_BODY') {
     return { status: 400, code: 'BAD_REQUEST', message };
   }
+  // 定义层契约失败（defn.name 缺失 / 含回调不可持久化）一律 400。
+  // 用错误类型判定，不依赖 message 文案（文案随宿主措辞变化即失配）。
+  // 「版本不存在」的 404 由 handler 在调用宿主前显式预检，不落这里。
   if (err && err.name === 'MetaDefError') {
-    return /版本不存在/.test(message || '')
-      ? { status: 404, code: 'NOT_FOUND', message }
-      : { status: 400, code: 'BAD_REQUEST', message };
+    return { status: 400, code: 'BAD_REQUEST', message };
   }
   return { status: 500, code, message };
+}
+
+/** 读取并校验 GET 的 name 查询参数：缺省 ⇒ undefined；出现但为空/空白 ⇒ 抛 400（spec/00 GET 400 分支） */
+function readNameQuery(query) {
+  const name = query.get('name');
+  if (name === null) return undefined;
+  if (!name.trim()) {
+    const err = new Error('name 参数不得为空（缺省表示列出全部定义）');
+    err.code = 'INVALID_BODY';
+    throw err;
+  }
+  return name;
 }
 
 /**
@@ -110,11 +118,11 @@ function buildRoutes(cfg) {
       method: 'GET',
       pattern: /^\/meta\/defs$/,
       handler: async ({ query }) => {
-        const name = query.get('name');
+        const name = readNameQuery(query);
         const rows = await store.listDefs({
           tenant: cfg.tenant,
           env: cfg.env,
-          name: name === null ? undefined : name,
+          name,
         });
         return { status: 200, data: rows };
       },
@@ -152,11 +160,18 @@ function buildRoutes(cfg) {
         if (!Number.isInteger(version)) {
           return { status: 400, error: { code: 'BAD_REQUEST', message: `version 须为整数，收到 ${body.version}` } };
         }
+        const name = decodeURIComponent(params[0]);
+        // 404 由控制面显式预检（不靠宿主 message 文案分档）
+        const history = await store.listDefs({ tenant: cfg.tenant, env: cfg.env, name });
+        if (!history.some((r) => r.version === version)) {
+          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${version}` } };
+        }
         const row = await store.rollbackTo({
           tenant: cfg.tenant,
           env: cfg.env,
-          name: decodeURIComponent(params[0]),
+          name,
           version,
+          actor: body.actor,
         });
         await afterPublish(cfg);
         return { status: 200, data: row };
@@ -166,9 +181,9 @@ function buildRoutes(cfg) {
       method: 'GET',
       pattern: /^\/meta\/workflowDefs$/,
       handler: async ({ query }) => {
-        const name = query.get('name');
+        const name = readNameQuery(query);
         const rows = await store.listWorkflowDefs({
-          tenant: cfg.tenant, env: cfg.env, name: name === null ? undefined : name,
+          tenant: cfg.tenant, env: cfg.env, name,
         });
         return { status: 200, data: rows };
       },
@@ -204,8 +219,13 @@ function buildRoutes(cfg) {
         if (!Number.isInteger(version)) {
           return { status: 400, error: { code: 'BAD_REQUEST', message: `version 须为整数，收到 ${body.version}` } };
         }
+        const name = decodeURIComponent(params[0]);
+        const history = await store.listWorkflowDefs({ tenant: cfg.tenant, env: cfg.env, name });
+        if (!history.some((r) => r.version === version)) {
+          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${version}` } };
+        }
         const row = await store.rollbackWorkflowTo({
-          tenant: cfg.tenant, env: cfg.env, name: decodeURIComponent(params[0]), version,
+          tenant: cfg.tenant, env: cfg.env, name, version, actor: body.actor,
         });
         await afterPublish(cfg);
         return { status: 200, data: row };

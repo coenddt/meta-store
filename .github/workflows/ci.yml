@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: node
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      MONGO_URI: mongodb://127.0.0.1:27017
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      # 真实库测试遇不可达会 skip；先硬校验一次连接，避免 CI 在「全 skip」下假绿。
+      - name: Require MongoDB
+        run: node -e "const {MongoClient}=require('mongodb');const c=new MongoClient(process.env.MONGO_URI);c.connect().then(()=>c.close()).then(()=>{console.log('mongo ok');process.exit(0)}).catch(e=>{console.error('mongo unreachable:',e.message);process.exit(1)})"
+      # 契约测试（contract.test.js / hot-reload / workflowDefs）跑真实 Mongo；
+      # 测试文件在 MONGO_URI 不可达时会 skip —— 故本 job 必须带 mongo service，缺了等于没测。
+      - run: npm test
