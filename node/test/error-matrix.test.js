@@ -32,12 +32,28 @@ test('映射矩阵：Permission 档（前缀 ERR_PERMISSION:）→ 403/PERMISSIO
   assert.equal(r.code, 'PERMISSION');
 });
 
-test('映射矩阵：不可持久化 defn（宿主拒绝文案含「不可持久化」）→ 400/BAD_REQUEST（禁落 500）', () => {
+test('映射矩阵：MetaDefError（宿主拒绝含回调 defn）→ 400/BAD_REQUEST（按类型分档，不依赖文案）', () => {
   const raw = 'defn 含函数值，不可持久化（computes.age.fn）';
-  const r = mapError(new Error(raw));
+  const err = Object.assign(new Error(raw), { name: 'MetaDefError' });
+  const r = mapError(err);
   assert.equal(r.status, 400);
   assert.equal(r.code, 'BAD_REQUEST');
   assert.equal(r.message, raw);
+});
+
+test('映射矩阵：MetaDefError 文案含「版本不存在」也落 400（404 由 handler 预检，不再靠文案分档）', () => {
+  const err = Object.assign(new Error('metadef: 版本不存在 Order@9'), { name: 'MetaDefError' });
+  const r = mapError(err);
+  assert.equal(r.status, 400);
+  assert.equal(r.code, 'BAD_REQUEST');
+});
+
+test('映射矩阵：版本唯一键冲突（Mongo E11000）→ 409/CONFLICT', () => {
+  const err = new Error('E11000 duplicate key error collection: db.__schemaDef');
+  err.code = 11000;
+  const r = mapError(err);
+  assert.equal(r.status, 409);
+  assert.equal(r.code, 'CONFLICT');
 });
 
 test('映射矩阵：Other 档 → 500 透传原文（禁静默）', () => {
