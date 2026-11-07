@@ -157,6 +157,7 @@ function buildRoutes(cfg) {
           env: cfg.env,
           name: decodeURIComponent(params[0]),
           version,
+          actor: body.actor,
         });
         await afterPublish(cfg);
         return { status: 200, data: row };
@@ -206,6 +207,7 @@ function buildRoutes(cfg) {
         }
         const row = await store.rollbackWorkflowTo({
           tenant: cfg.tenant, env: cfg.env, name: decodeURIComponent(params[0]), version,
+          actor: body.actor,
         });
         await afterPublish(cfg);
         return { status: 200, data: row };
