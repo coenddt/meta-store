@@ -66,9 +66,9 @@ function mapError(err) {
   if (code === 'INVALID_BODY') {
     return { status: 400, code: 'BAD_REQUEST', message };
   }
-  // 定义层契约失败（defn.name 缺失 / 含回调不可持久化）一律 400。
+  // 定义层契约失败（defn.name 缺失 / 含回调不可持久化 / 版本内容非法）一律 400。
   // 用错误类型判定，不依赖 message 文案（文案随宿主措辞变化即失配）。
-  // 「版本不存在」的 404 由 handler 在调用宿主前显式预检，不落这里。
+  // 「版本不存在」由 handler 在调用宿主前按「版本是否存在」预检，不落这里。
   if (err && err.name === 'MetaDefError') {
     return { status: 400, code: 'BAD_REQUEST', message };
   }
@@ -161,10 +161,10 @@ function buildRoutes(cfg) {
           return { status: 400, error: { code: 'BAD_REQUEST', message: `version 须为整数，收到 ${body.version}` } };
         }
         const name = decodeURIComponent(params[0]);
-        // 404 由控制面显式预检（不靠宿主 message 文案分档）
+        // 对外仍是 400 + 原错误文案；判据是「这个版本到底存不存在」，不靠宿主错误文案分档
         const history = await store.listDefs({ tenant: cfg.tenant, env: cfg.env, name });
         if (!history.some((r) => r.version === version)) {
-          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${version}` } };
+          return { status: 400, error: { code: 'BAD_REQUEST', message: `metadef: 版本不存在 ${name}@${version}` } };
         }
         const row = await store.rollbackTo({
           tenant: cfg.tenant,
@@ -222,7 +222,7 @@ function buildRoutes(cfg) {
         const name = decodeURIComponent(params[0]);
         const history = await store.listWorkflowDefs({ tenant: cfg.tenant, env: cfg.env, name });
         if (!history.some((r) => r.version === version)) {
-          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${version}` } };
+          return { status: 400, error: { code: 'BAD_REQUEST', message: `metadef: 版本不存在 ${name}@${version}` } };
         }
         const row = await store.rollbackWorkflowTo({
           tenant: cfg.tenant, env: cfg.env, name, version, actor: body.actor,
