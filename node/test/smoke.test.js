@@ -91,10 +91,11 @@ test('meta-store 定义治理闭环：save → list → rollback', async (t) => 
     assert.deepEqual(rb.json.data.defn.fields, v1.fields);
     assert.deepEqual(store.get('SmokeItem').fields, v1.fields);
 
-    // 版本不存在 → 404 NOT_FOUND
+    // 版本不存在 → 400 BAD_REQUEST + 原错误文案（对外契约不变）
     const rbm = await post('/meta/defs/SmokeItem/rollback', { version: 99 });
-    assert.equal(rbm.status, 404);
-    assert.equal(rbm.json.error.code, 'NOT_FOUND');
+    assert.equal(rbm.status, 400);
+    assert.equal(rbm.json.error.code, 'BAD_REQUEST');
+    assert.equal(rbm.json.error.message, 'metadef: 版本不存在 SmokeItem@99');
 
     // 缺 defn.name → 400 BAD_REQUEST
     const bad = await post('/meta/defs', { actor: 'x' });

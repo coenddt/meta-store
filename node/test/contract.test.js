@@ -72,12 +72,56 @@ test('GET 端点 name 为空 ⇒ 400（spec/00 GET 400 分支，不再静默返�
   });
 });
 
-test('rollback 版本不存在 ⇒ 404（控制面预检，不靠宿主文案分档）', async (t) => {
+test('rollback 版本不存在 ⇒ 400 + 原错误文案（对外契约不变，判据是版本是否存在）', async (t) => {
   if (!(await canConnect())) return t.skip('本地 Mongo 不可达，跳过');
   await withServer(async ({ call }) => {
     const r = await call('POST', '/meta/defs/Order/rollback', { version: 99 });
-    assert.equal(r.status, 404);
-    assert.equal(r.json.error.code, 'NOT_FOUND');
+    assert.equal(r.status, 400);
+    assert.equal(r.json.error.code, 'BAD_REQUEST');
+    assert.equal(r.json.error.message, 'metadef: 版本不存在 Order@99');
+  });
+});
+
+test('宿主文案变化不影响判定：版本不存在时不调 rollbackTo，仍回原文案', async (t) => {
+  if (!(await canConnect())) return t.skip('本地 Mongo 不可达，跳过');
+  await withServer(async ({ call }) => {
+    const original = store.rollbackTo;
+    let calls = 0;
+    // 模拟宿主把文案改成英文：靠文案分档的实现会误判；预检实现不受影响
+    store.rollbackTo = async () => {
+      calls += 1;
+      throw Object.assign(new Error('version 99 not found (host wording changed)'), { name: 'MetaDefError' });
+    };
+    try {
+      const r = await call('POST', '/meta/defs/Order/rollback', { version: 99 });
+      assert.equal(r.status, 400);
+      assert.equal(r.json.error.message, 'metadef: 版本不存在 Order@99');
+      assert.equal(calls, 0, '版本不存在必须由预检判定，不得调用宿主');
+    } finally {
+      store.rollbackTo = original;
+    }
+  });
+});
+
+test('版本存在但内容有问题 ⇒ 400 且原错误文案原样透传', async (t) => {
+  if (!(await canConnect())) return t.skip('本地 Mongo 不可达，跳过');
+  await withServer(async ({ call }) => {
+    const v1 = await call('POST', '/meta/defs', {
+      defn: { name: 'Order', fields: { title: { type: 'string' } } },
+    });
+    assert.equal(v1.status, 200);
+    const original = store.rollbackTo;
+    store.rollbackTo = async () => {
+      throw Object.assign(new Error('defn 内容非法：字段类型不合法'), { name: 'MetaDefError' });
+    };
+    try {
+      const r = await call('POST', '/meta/defs/Order/rollback', { version: 1 });
+      assert.equal(r.status, 400);
+      assert.equal(r.json.error.code, 'BAD_REQUEST');
+      assert.equal(r.json.error.message, 'defn 内容非法：字段类型不合法');
+    } finally {
+      store.rollbackTo = original;
+    }
   });
 });
 

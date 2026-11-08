@@ -41,11 +41,19 @@ test('映射矩阵：MetaDefError（宿主拒绝含回调 defn）→ 400/BAD_REQ
   assert.equal(r.message, raw);
 });
 
-test('映射矩阵：MetaDefError 文案含「版本不存在」也落 400（404 由 handler 预检，不再靠文案分档）', () => {
+test('映射矩阵：MetaDefError 文案含「版本不存在」也落 400（判据是版本是否存在，不靠文案分档）', () => {
   const err = Object.assign(new Error('metadef: 版本不存在 Order@9'), { name: 'MetaDefError' });
   const r = mapError(err);
   assert.equal(r.status, 400);
   assert.equal(r.code, 'BAD_REQUEST');
+});
+
+test('映射矩阵：宿主文案改成英文后仍按错误类型判 400（文案变化不失配）', () => {
+  const err = Object.assign(new Error('version 9 not found'), { name: 'MetaDefError' });
+  const r = mapError(err);
+  assert.equal(r.status, 400);
+  assert.equal(r.code, 'BAD_REQUEST');
+  assert.equal(r.message, 'version 9 not found');
 });
 
 test('映射矩阵：版本唯一键冲突（Mongo E11000）→ 409/CONFLICT', () => {
