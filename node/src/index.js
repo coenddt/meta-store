@@ -161,10 +161,10 @@ function buildRoutes(cfg) {
           return { status: 400, error: { code: 'BAD_REQUEST', message: `version 须为整数，收到 ${body.version}` } };
         }
         const name = decodeURIComponent(params[0]);
-        // 对外仍是 400 + 原错误文案；判据是「这个版本到底存不存在」，不靠宿主错误文案分档
+        // 对外仍是 404 + 原错误文案；判据是「这个版本到底存不存在」，不靠宿主错误文案分档
         const history = await store.listDefs({ tenant: cfg.tenant, env: cfg.env, name });
         if (!history.some((r) => r.version === version)) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: `metadef: 版本不存在 ${name}@${version}` } };
+          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${version}` } };
         }
         const row = await store.rollbackTo({
           tenant: cfg.tenant,
@@ -222,7 +222,7 @@ function buildRoutes(cfg) {
         const name = decodeURIComponent(params[0]);
         const history = await store.listWorkflowDefs({ tenant: cfg.tenant, env: cfg.env, name });
         if (!history.some((r) => r.version === version)) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: `metadef: 版本不存在 ${name}@${version}` } };
+          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${version}` } };
         }
         const row = await store.rollbackWorkflowTo({
           tenant: cfg.tenant, env: cfg.env, name, version, actor: body.actor,

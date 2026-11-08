@@ -72,12 +72,12 @@ test('GET 端点 name 为空 ⇒ 400（spec/00 GET 400 分支，不再静默返�
   });
 });
 
-test('rollback 版本不存在 ⇒ 400 + 原错误文案（对外契约不变，判据是版本是否存在）', async (t) => {
+test('rollback 版本不存在 ⇒ 404 + 原错误文案（对外契约不变，判据是版本是否存在）', async (t) => {
   if (!(await canConnect())) return t.skip('本地 Mongo 不可达，跳过');
   await withServer(async ({ call }) => {
     const r = await call('POST', '/meta/defs/Order/rollback', { version: 99 });
-    assert.equal(r.status, 400);
-    assert.equal(r.json.error.code, 'BAD_REQUEST');
+    assert.equal(r.status, 404);
+    assert.equal(r.json.error.code, 'NOT_FOUND');
     assert.equal(r.json.error.message, 'metadef: 版本不存在 Order@99');
   });
 });
@@ -94,7 +94,7 @@ test('宿主文案变化不影响判定：版本不存在时不调 rollbackTo，
     };
     try {
       const r = await call('POST', '/meta/defs/Order/rollback', { version: 99 });
-      assert.equal(r.status, 400);
+      assert.equal(r.status, 404);
       assert.equal(r.json.error.message, 'metadef: 版本不存在 Order@99');
       assert.equal(calls, 0, '版本不存在必须由预检判定，不得调用宿主');
     } finally {

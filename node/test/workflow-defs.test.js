@@ -96,10 +96,10 @@ test('控制面 workflowDefs 闭环：save → list → rollback', async (t) => 
     assert.equal(rb.json.data.version, 3);
     assert.equal(store.getWorkflow('WfSmoke').steps[0].gql, 'Item(){ _id }');
 
-    // 版本不存在 → 400 BAD_REQUEST（对外契约不变，判据是版本是否存在）
+    // 版本不存在 → 404 NOT_FOUND（对外契约不变，判据是版本是否存在）
     const rbm = await post('/meta/workflowDefs/WfSmoke/rollback', { version: 99 });
-    assert.equal(rbm.status, 400);
-    assert.equal(rbm.json.error.code, 'BAD_REQUEST');
+    assert.equal(rbm.status, 404);
+    assert.equal(rbm.json.error.code, 'NOT_FOUND');
     assert.equal(rbm.json.error.message, 'metadef: 版本不存在 WfSmoke@99');
 
     // 缺 defn.name → 400 BAD_REQUEST

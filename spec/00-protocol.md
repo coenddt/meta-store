@@ -41,17 +41,17 @@
 | GET | `/meta/health` | — | `{data:{ok:true,tenant,env}}` | — |
 | GET | `/meta/defs?name=<n>` | 无 body | `{data:[row,...]}` | 400 |
 | POST | `/meta/defs` | `{defn, actor?}` | `{data:row}` | 400 / 409 / 403 |
-| POST | `/meta/defs/:name/rollback` | `{version, actor?}` | `{data:row}` | 400 / 409 / 403 |
+| POST | `/meta/defs/:name/rollback` | `{version, actor?}` | `{data:row}` | 400 / 404 / 409 / 403 |
 | GET | `/meta/workflowDefs?name=<n>` | 无 body | `{data:[row,...]}` | 400 |
 | POST | `/meta/workflowDefs` | `{defn, actor?}` | `{data:row}` | 400 / 409 / 403 |
-| POST | `/meta/workflowDefs/:name/rollback` | `{version, actor?}` | `{data:row}` | 400 / 409 / 403 |
+| POST | `/meta/workflowDefs/:name/rollback` | `{version, actor?}` | `{data:row}` | 400 / 404 / 409 / 403 |
 
 `row` 形状 = `__schemaDef` 行：`{_id, tenant, env, name, version, defn, status, createdBy, createdAt?, updatedAt?}`。
 `workflowDefs` 的 `row` 形状与语义**完全一致**，仅落表不同（`__workflowDef`）；`defn` 为 workflow 定义（`{name, steps, read?/write?/run?}`，纯 JSON）。
 
 `defs` 列表按 `version desc`；`name` 缺省列该 `(tenant, env)` 全部定义。`name` 查询参数**出现但为空白**（如 `?name=` / `?name=%20`）→ **400 `BAD_REQUEST`**（不静默退化为全量列表）；`workflowDefs` 同规则。
 
-`rollback` 返回的 `row` 为**回滚后新版本行**：`version` 为追加后的新号（回滚到「当前已生效内容」时因同名同形幂等返回现最新行、不新增版本）；目标历史行不被改写（append-only）。`actor` 透传给宿主 `rollbackTo` / `rollbackWorkflowTo`，落到新版本行的 `createdBy`。目标版本**先由控制面按「版本是否存在」预检**（`listDefs` / `listWorkflowDefs`），不存在即 **400 `BAD_REQUEST`** + 原错误文案 `metadef: 版本不存在 <name>@<version>`——对外契约与旧版一致，且判据不依赖宿主错误文案。
+`rollback` 返回的 `row` 为**回滚后新版本行**：`version` 为追加后的新号（回滚到「当前已生效内容」时因同名同形幂等返回现最新行、不新增版本）；目标历史行不被改写（append-only）。`actor` 透传给宿主 `rollbackTo` / `rollbackWorkflowTo`，落到新版本行的 `createdBy`。目标版本**先由控制面按「版本是否存在」预检**（`listDefs` / `listWorkflowDefs`），不存在即 **404 `NOT_FOUND`** + 原错误文案 `metadef: 版本不存在 <name>@<version>`——对外契约与旧版一致，且判据不依赖宿主错误文案。
 
 ## 响应壳（对齐 `store-api/spec/03-errors.md`）
 
@@ -73,7 +73,7 @@
 | `POST .../rollback` 缺 `version` | 400 | `BAD_REQUEST` |
 | GET 列表 `name` 出现但空白 | 400 | `BAD_REQUEST` |
 | 定义层拒绝（宿主抛 `MetaDefError`，如「不可持久化」/定义非法） | 400 | `BAD_REQUEST` |
-| 回滚目标版本不存在 | 400 | `BAD_REQUEST` |
+| 回滚目标版本不存在 | 404 | `NOT_FOUND` |
 | 版本唯一键冲突（并发写同版本） | 409 | `CONFLICT` |
 | 定义层权限拒绝（message 前缀 `ERR_PERMISSION:`；分步 03） | 403 | `PERMISSION` |
 | 定义层上下文缺失（`requireContext` 开启且 ctx 缺失；host `NoContextError` machine code `no_context` / 前缀 `ERR_NO_CONTEXT:`） | 403 | `NO_CONTEXT` |

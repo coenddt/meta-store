@@ -10,7 +10,7 @@
 ### Changed（非破坏：rollback 预检 / actor 透传 / 错误按类型分档）
 
 - **rollback 目标版本预检**：控制面先查 `store.listDefs` / `listWorkflowDefs`，按「版本是否存在」判定；
-  对外仍是 **400 `BAD_REQUEST` + 原错误文案 `metadef: 版本不存在 <name>@<version>`**，状态码与 message 均不变。
+  对外仍是 **404 `NOT_FOUND` + 原错误文案 `metadef: 版本不存在 <name>@<version>`**，状态码与 message 均不变。
   本次只把判据从「宿主错误文案」换成「版本是否存在」——文案一改就误判才是真毛病。
 - **rollback 透传 `actor`**：`rollbackTo` / `rollbackWorkflowTo` 收到 `actor` 后落到新版本行 `createdBy`；
   此前请求体里的 `actor` 被丢弃（回滚行 createdBy 恒为空）。纯新增行为，旧调用不受影响。
@@ -25,7 +25,7 @@
 ### Added
 
 - `node/test/contract.test.js`：真实 MongoDB 契约测试 —— GET 空白 name 400（两个端点）、
-  rollback 版本 99 → 400 + 原文案、rollback `actor: 'carol'` → 新版本行 `createdBy = 'carol'`、
+  rollback 版本 99 → 404 + 原文案、rollback `actor: 'carol'` → 新版本行 `createdBy = 'carol'`、
   同 `_id` 重复插入触发 E11000 → 409。
 - `node/test/contract.test.js`：宿主文案变化（模拟英文 `version not found`）时版本不存在仍由预检判定、不调宿主；
   版本存在但内容有问题时 400 且原错误文案原样透传。
