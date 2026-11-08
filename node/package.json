@@ -1,6 +1,6 @@
 {
   "name": "meta-store-node",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "description": "meta-store definition control plane (single (tenant, env) instance) — HTTP governance API (publish/list/rollback) over nodejs-store metadef",
   "main": "src/index.js",
   "files": [
@@ -28,6 +28,6 @@
   },
   "dependencies": {
     "mongodb": "^6.21.0",
-    "nodejs-store": "^5.1.3"
+    "nodejs-store": "^6.0.0"
   }
 }

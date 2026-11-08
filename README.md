@@ -53,6 +53,8 @@
 | `POST` | `/meta/workflowDefs` | `{defn, actor?}` | `{data:row}` | 400 / 403 / 409 |
 | `POST` | `/meta/workflowDefs/:name/rollback` | `{version, actor?}` | `{data:row}` | 400 / 404 |
 
+列表端点的 `name` 是可选收窄条件：**省略即列出全部**；出现但为空或空白（`?name=`、`?name=%20`）返回 **400 `BAD_REQUEST`**，不会退化成全量列表。
+
 ## 关键机制
 
 ### 发布：先比形状，再决定版本号加不加
@@ -70,18 +72,22 @@
 
 `GET /meta/defs` 与 `GET /meta/workflowDefs` 直接转发 `listDefs`。条件固定为当前实例的 `(tenant, env)`，可选 `?name=` 收窄到单个定义，排序固定 `version desc`。
 
+`name` 是可选参数：**要列全部就省略它**（`GET /meta/defs`）。参数出现但为空或空白（`?name=` / `?name=%20`）会被显式拒绝为 **400 `BAD_REQUEST`**——空字符串不是合法的定义名；旧版把它原样透传给宿主、返回 200 + 空数组，调用方容易误读为「列全部」。
+
 控制面自己不留状态、不做缓存，因此列表永远等于库里那一刻的真实内容。`name` 缺省时列出该隔离维度下的全部定义；两个不同 `(tenant, env)` 的定义不会互相出现。
 
 ### 回滚：写一条新版本，而不是改历史
 
-`POST /meta/defs/:name/rollback` 收 `{version, actor?}`。宿主先在该 name 的历史行里找目标版本：
+`POST /meta/defs/:name/rollback` 收 `{version, actor?}`。控制面先按「这个版本到底存不存在」预检——用 `listDefs` 取该 name 的历史，检查 `version` 是否在其中：
 
-- 找不到 → 抛 `版本不存在`，控制面映射为 **404 `NOT_FOUND`**；
-- 找到 → 取那一行的 `defn`，再走一次 `persistDef` 语义，**追加一条新版本行**。
+- **不存在** → 直接返回 **404 `NOT_FOUND`**，`message` 固定为 `metadef: 版本不存在 <name>@<version>`；不调用宿主，也不靠宿主的错误措辞分档；
+- **存在** → 调 `rollbackTo` 取那一行的 `defn`，再走一次 `persistDef` 语义，**追加一条新版本行**；可选的 `actor` 透传后落到新行的 `createdBy`。
+
+预检只换判据，不改对外契约：状态码仍是 404、文案仍是 `metadef: 版本不存在 <name>@<version>`。若版本存在但内容本身有问题（如定义非法），宿主抛 `MetaDefError`，控制面映射 **400 `BAD_REQUEST`** 并把原 message 原样透传。
 
 所以回滚之后 `version` 不是变小，而是继续变大。历史行原封不动，审计链完整。若要回滚到的内容恰好等于当前最新行（同名同形），幂等逻辑生效：返回当前最新行，不再新增版本。
 
-workflow 定义的三个端点与 schema 完全对称，回滚同样追加式落 `__workflowDef`。
+workflow 定义的三个端点与 schema 完全对称，回滚同样追加式落 `__workflowDef`，预检走 `listWorkflowDefs`。
 
 ### 零业务语义：端点是转发，判决在 store 面
 
@@ -89,15 +95,16 @@ workflow 定义的三个端点与 schema 完全对称，回滚同样追加式落
 
 发布与回滚成功后都会调用 `afterPublish`：配了 `META_RELOAD_HOOK` 就 `POST` 一次，让网关重装配注册表；没配则发布仍然成功，但会 `console.warn` 留痕——新定义对协议面不可见这件事不会被静默吞掉。钩子返回非 2xx 时，发布显式返回 **500 `ERR_RELOAD_FAILED`**。
 
-错误按同一原则上浮，`message` 原样透传，不改写、不圆场：
+错误按**错误类型与 machine code**分档上浮（`INVALID_BODY` / `MetaDefError` / Mongo `11000` / 权限前缀），不按 `message` 文案匹配——宿主措辞变化不会改变映射。`message` 原样透传，不改写、不圆场：
 
 | 情形 | 状态码 | code |
 |---|---|---|
-| 请求体非法 JSON、缺 `defn.name`、`version` 非整数 | 400 | `BAD_REQUEST` |
+| 请求体非法 JSON、GET 列表 `name` 为空或空白、缺 `defn.name`、`version` 非整数 | 400 | `BAD_REQUEST` |
+| 定义层契约失败（宿主抛 `MetaDefError`，如定义非法 / 含不可持久化回调） | 400 | `BAD_REQUEST` |
 | 定义层权限拒绝（`ERR_PERMISSION:` 前缀） | 403 | `PERMISSION` |
-| 上下文缺失（`no_context` / `ERR_NO_CONTEXT:` 前缀） | 403 | `NO_CONTEXT` |
-| 回滚目标版本不存在、路径未命中 | 404 | `NOT_FOUND` |
-| 同版本并发写 | 409 | `CONFLICT` |
+| 上下文缺失（machine code `no_context` / `ERR_NO_CONTEXT:` 前缀） | 403 | `NO_CONTEXT` |
+| 回滚目标版本不存在（控制面预检）、路径未命中 | 404 | `NOT_FOUND` |
+| 同版本并发写（Mongo `11000` / `DUPLICATE_KEY`） | 409 | `CONFLICT` |
 | reload 钩子非 2xx、其余数据库/连接错误 | 500 | 原始 `code` |
 
 必填环境变量缺失不产生 HTTP 响应：`loadConfig` 在构造期抛 `ERR_META_CONFIG`，进程直接退出。
@@ -113,7 +120,7 @@ META_TENANT=acme META_ENV=dev MONGO_URI=mongodb://127.0.0.1:27017 META_PORT=8600
 # => meta-store listening on http://127.0.0.1:8600 (tenant=acme env=dev)
 ```
 
-三个必填变量是 `META_TENANT`、`META_ENV`、`MONGO_URI`；`META_DB` 缺省 `meta_store`，`META_PORT` 缺省 `8600`。npm 包名是 `meta-store-node`（当前 `0.2.5`），没有 `bin` 字段，入口是 `src/index.js`。
+三个必填变量是 `META_TENANT`、`META_ENV`、`MONGO_URI`；`META_DB` 缺省 `meta_store`，`META_PORT` 缺省 `8600`。npm 包名是 `meta-store-node`（目标 `0.3.0`，随本批次发布），没有 `bin` 字段，入口是 `src/index.js`。
 
 发布一份定义并看返回值：
 
@@ -155,9 +162,17 @@ curl 'http://127.0.0.1:8600/meta/defs?name=Order'
 # 回滚到 v1：追加一条 version 3，历史行不改写
 curl -X POST http://127.0.0.1:8600/meta/defs/Order/rollback \
   -H 'content-type: application/json' -d '{"version":1}'
+
+# 回滚到不存在的版本：404，message 为固定原文案
+curl -i -X POST http://127.0.0.1:8600/meta/defs/Order/rollback \
+  -H 'content-type: application/json' -d '{"version":99}'
 ```
 
-最后一条的响应同样是 `{data: row}`，其中 `version` 为 `3`，`defn.fields` 回到 v1 的两字段形状。请求与响应形状对齐 `spec/00-protocol.md`，版本号与回滚断言取自 `node/test/smoke.test.js`。
+```json
+{ "error": { "code": "NOT_FOUND", "message": "metadef: 版本不存在 Order@99" } }
+```
+
+成功回滚的响应同样是 `{data: row}`，其中 `version` 为 `3`，`defn.fields` 回到 v1 的两字段形状；目标版本不存在时返回上面的 404 壳——**不是 400**。请求与响应形状对齐 `spec/00-protocol.md`，版本号与回滚断言取自 `node/test/smoke.test.js`，契约用例见 `node/test/contract.test.js`。
 
 ## 边界：什么时候不要用它
 

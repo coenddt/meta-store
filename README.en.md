@@ -53,6 +53,8 @@ Seven endpoints, every one of them implicitly filtered by the instance's current
 | `POST` | `/meta/workflowDefs` | `{defn, actor?}` | `{data:row}` | 400 / 403 / 409 |
 | `POST` | `/meta/workflowDefs/:name/rollback` | `{version, actor?}` | `{data:row}` | 400 / 404 |
 
+On the list endpoints `name` is an optional narrowing condition: **omit it to list everything**. A present-but-blank value (`?name=`, `?name=%20`) returns **400 `BAD_REQUEST`** instead of silently degrading to a full listing.
+
 ## Key mechanisms
 
 ### Publish: compare the shape first, then decide whether the version moves
@@ -70,18 +72,22 @@ A persisted `defn` is pure JSON. Computed columns carry only an `fnRef` string; 
 
 `GET /meta/defs` and `GET /meta/workflowDefs` forward straight to `listDefs`. The condition is fixed to the instance's `(tenant, env)`, an optional `?name=` narrows to a single definition, and ordering is always `version desc`.
 
+`name` is optional: **omit it to list everything** (`GET /meta/defs`). A value that is present but empty or blank (`?name=` / `?name=%20`) is explicitly rejected with **400 `BAD_REQUEST`** — an empty string is not a valid definition name. v0.2.5 passed it straight to the host and returned 200 with an empty array, which callers often misread as "list everything".
+
 The control plane keeps no state and no cache, so a listing always equals what the database holds at that moment. With `name` omitted it returns every definition in that isolation dimension; definitions from two different `(tenant, env)` pairs never appear together.
 
 ### Roll back: write a new version, never edit history
 
-`POST /meta/defs/:name/rollback` accepts `{version, actor?}`. The host first looks for the target version among that name's historical rows:
+`POST /meta/defs/:name/rollback` accepts `{version, actor?}`. The control plane first checks **whether that version actually exists** — it calls `listDefs` for the name's history and looks for `version`:
 
-- Not found → throws `版本不存在`, which the control plane maps to **404 `NOT_FOUND`**.
-- Found → takes that row's `defn`, runs it through `persistDef` semantics again, and **appends a new version row**.
+- **Not found** → returns **404 `NOT_FOUND`** directly, with the fixed message `metadef: 版本不存在 <name>@<version>`. The host is not called, and no host error wording is pattern-matched.
+- **Found** → calls `rollbackTo`, takes that row's `defn`, runs it through `persistDef` semantics again, and **appends a new version row**; an optional `actor` is passed through to the new row's `createdBy`.
+
+The pre-check changes only the criterion, never the external contract: the status stays 404 and the message stays `metadef: 版本不存在 <name>@<version>`. If the version exists but its content is invalid (an illegal definition, say), the host throws `MetaDefError`, which the control plane maps to **400 `BAD_REQUEST`** with the original message passed through verbatim.
 
 So `version` does not shrink after a rollback — it keeps growing. Historical rows are untouched and the audit chain stays whole. If the target content happens to equal the current latest row (same name, same shape), idempotency wins: the latest row is returned and no new version is added.
 
-The three workflow endpoints mirror the schema endpoints exactly, and rollbacks land in `__workflowDef` the same append-only way.
+The three workflow endpoints mirror the schema endpoints exactly, and rollbacks land in `__workflowDef` the same append-only way, with the pre-check going through `listWorkflowDefs`.
 
 ### Zero business semantics: the endpoints forward, the store judges
 
@@ -89,15 +95,16 @@ Of the 7 endpoints, 6 each correspond to one store call; the seventh is `GET /me
 
 After a successful publish or rollback it calls `afterPublish`: with `META_RELOAD_HOOK` configured it sends one `POST` so the gateway can reassemble its registry; without the hook the publish still succeeds but logs a `console.warn` — the fact that the new definition is invisible to the protocol surfaces is never silently dropped. A non-2xx hook response makes the publish return **500 `ERR_RELOAD_FAILED`** explicitly.
 
-Errors surface on the same principle: `message` is passed through verbatim, never rewritten or smoothed over.
+Errors surface on the same principle: `message` is passed through verbatim, never rewritten or smoothed over. Classification is by **error type and machine code** (`INVALID_BODY` / `MetaDefError` / Mongo `11000` / permission prefixes), never by matching `message` wording — a host wording change cannot alter the mapping.
 
 | Situation | Status | code |
 |---|---|---|
-| Malformed request JSON, missing `defn.name`, non-integer `version` | 400 | `BAD_REQUEST` |
+| Malformed request JSON, blank `name` on a list endpoint, missing `defn.name`, non-integer `version` | 400 | `BAD_REQUEST` |
+| Definition-layer contract failure (host throws `MetaDefError`, e.g. illegal definition / non-persistable callback) | 400 | `BAD_REQUEST` |
 | Definition-layer permission denial (`ERR_PERMISSION:` prefix) | 403 | `PERMISSION` |
-| Missing context (`no_context` / `ERR_NO_CONTEXT:` prefix) | 403 | `NO_CONTEXT` |
-| Rollback target version missing, unmatched path | 404 | `NOT_FOUND` |
-| Concurrent write of the same version | 409 | `CONFLICT` |
+| Missing context (machine code `no_context` / `ERR_NO_CONTEXT:` prefix) | 403 | `NO_CONTEXT` |
+| Rollback target version missing (control-plane pre-check), unmatched path | 404 | `NOT_FOUND` |
+| Concurrent write of the same version (Mongo `11000` / `DUPLICATE_KEY`) | 409 | `CONFLICT` |
 | Non-2xx reload hook, any other database or connection error | 500 | original `code` |
 
 A missing required environment variable produces no HTTP response at all: `loadConfig` throws `ERR_META_CONFIG` during construction and the process exits.
@@ -113,7 +120,7 @@ META_TENANT=acme META_ENV=dev MONGO_URI=mongodb://127.0.0.1:27017 META_PORT=8600
 # => meta-store listening on http://127.0.0.1:8600 (tenant=acme env=dev)
 ```
 
-Three variables are required: `META_TENANT`, `META_ENV`, `MONGO_URI`. `META_DB` defaults to `meta_store`, `META_PORT` to `8600`. The npm package is `meta-store-node` (currently `0.2.5`); it has no `bin` field — the entry point is `src/index.js`.
+Three variables are required: `META_TENANT`, `META_ENV`, `MONGO_URI`. `META_DB` defaults to `meta_store`, `META_PORT` to `8600`. The npm package is `meta-store-node` (target `0.3.0`, shipping in this batch); it has no `bin` field — the entry point is `src/index.js`.
 
 Publish a definition and inspect the response:
 
@@ -155,9 +162,17 @@ curl 'http://127.0.0.1:8600/meta/defs?name=Order'
 # Roll back to v1: appends version 3, historical rows untouched
 curl -X POST http://127.0.0.1:8600/meta/defs/Order/rollback \
   -H 'content-type: application/json' -d '{"version":1}'
+
+# Roll back to a non-existent version: 404, fixed message
+curl -i -X POST http://127.0.0.1:8600/meta/defs/Order/rollback \
+  -H 'content-type: application/json' -d '{"version":99}'
 ```
 
-The last response is again `{data: row}`, with `version` equal to `3` and `defn.fields` back to the two-field shape of v1. Request and response shapes follow `spec/00-protocol.md`; the version numbers and rollback assertions come from `node/test/smoke.test.js`.
+```json
+{ "error": { "code": "NOT_FOUND", "message": "metadef: 版本不存在 Order@99" } }
+```
+
+A successful rollback response is again `{data: row}`, with `version` equal to `3` and `defn.fields` back to the two-field shape of v1; a missing target version returns the 404 envelope above — **not 400**. Request and response shapes follow `spec/00-protocol.md`; the version numbers and rollback assertions come from `node/test/smoke.test.js`, and the contract cases live in `node/test/contract.test.js`.
 
 ## Boundaries: when not to use it
 
