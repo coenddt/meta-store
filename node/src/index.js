@@ -105,6 +105,92 @@ async function afterPublish(cfg) {
   }
 }
 
+/** 发布请求体校验（defs / workflowDefs 共用）：通过返回 null，否则返回 400 错误响应 */
+function validatePublishBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, error: { code: 'BAD_REQUEST', message: '请求体须为 JSON 对象 {defn, actor?}' } };
+  }
+  if (!body.defn || typeof body.defn !== 'object' || typeof body.defn.name !== 'string' || !body.defn.name) {
+    return { status: 400, error: { code: 'BAD_REQUEST', message: '缺 defn 或 defn.name（非空字符串）' } };
+  }
+  if (containsFunction(body.defn)) {
+    return { status: 400, error: { code: 'BAD_REQUEST', message: 'defn 含函数值，不可持久化（计算列/回调请写 fnRef 字符串，见 spec/00）' } };
+  }
+  return null;
+}
+
+/** rollback 请求体校验（两族端点共用）：通过返回 {version}，否则返回 400 错误响应 */
+function validateRollbackBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || body.version == null) {
+    return { status: 400, error: { code: 'BAD_REQUEST', message: '缺 version' } };
+  }
+  const version = Number(body.version);
+  if (!Number.isInteger(version)) {
+    return { status: 400, error: { code: 'BAD_REQUEST', message: `version 须为整数，收到 ${body.version}` } };
+  }
+  return { version };
+}
+
+/**
+ * 生成 (defs | workflowDefs) 端点组三路由：GET 列表 + POST 发布 + POST 回滚。
+ * store 方法三元组参数化（list/persist/rollback），路由与校验逻辑两族共用一份实现。
+ */
+function defRoutes(cfg, segment, methods) {
+  return [
+    {
+      method: 'GET',
+      pattern: new RegExp(`^\\/meta\\/${segment}$`),
+      handler: async ({ query }) => {
+        const name = readNameQuery(query);
+        const rows = await store[methods.list]({
+          tenant: cfg.tenant,
+          env: cfg.env,
+          name,
+        });
+        return { status: 200, data: rows };
+      },
+    },
+    {
+      method: 'POST',
+      pattern: new RegExp(`^\\/meta\\/${segment}$`),
+      handler: async ({ body }) => {
+        const bad = validatePublishBody(body);
+        if (bad) return bad;
+        const row = await store[methods.persist](body.defn, {
+          tenant: cfg.tenant,
+          env: cfg.env,
+          actor: body.actor,
+        });
+        await afterPublish(cfg);
+        return { status: 200, data: row };
+      },
+    },
+    {
+      method: 'POST',
+      pattern: new RegExp(`^\\/meta\\/${segment}\\/([^/]+)\\/rollback$`),
+      handler: async ({ params, body }) => {
+        const v = validateRollbackBody(body);
+        if (v.error) return v.error;
+        const name = decodeURIComponent(params[0]);
+        // 对外仍是 404 + 原错误文案；判据是「这个版本到底存不存在」，不靠宿主错误文案分档
+        const history = await store[methods.list]({ tenant: cfg.tenant, env: cfg.env, name });
+        if (!history.some((r) => r.version === v.version)) {
+          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${v.version}` } };
+        }
+        const row = await store[methods.rollback]({
+          tenant: cfg.tenant,
+          env: cfg.env,
+          name,
+          version: v.version,
+          actor: body.actor,
+        });
+        await afterPublish(cfg);
+        return { status: 200, data: row };
+      },
+    },
+  ];
+}
+
 /** 端点表：method + 路径正则（捕获组为路径参数）→ 处理函数 */
 function buildRoutes(cfg) {
   return [
@@ -113,123 +199,8 @@ function buildRoutes(cfg) {
       pattern: /^\/meta\/health$/,
       handler: async () => ({ status: 200, data: { ok: true, tenant: cfg.tenant, env: cfg.env } }),
     },
-    {
-      method: 'GET',
-      pattern: /^\/meta\/defs$/,
-      handler: async ({ query }) => {
-        const name = readNameQuery(query);
-        const rows = await store.listDefs({
-          tenant: cfg.tenant,
-          env: cfg.env,
-          name,
-        });
-        return { status: 200, data: rows };
-      },
-    },
-    {
-      method: 'POST',
-      pattern: /^\/meta\/defs$/,
-      handler: async ({ body }) => {
-        if (!body || typeof body !== 'object' || Array.isArray(body)) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: '请求体须为 JSON 对象 {defn, actor?}' } };
-        }
-        if (!body.defn || typeof body.defn !== 'object' || typeof body.defn.name !== 'string' || !body.defn.name) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: '缺 defn 或 defn.name（非空字符串）' } };
-        }
-        if (containsFunction(body.defn)) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: 'defn 含函数值，不可持久化（计算列/回调请写 fnRef 字符串，见 spec/00）' } };
-        }
-        const row = await store.persistDef(body.defn, {
-          tenant: cfg.tenant,
-          env: cfg.env,
-          actor: body.actor,
-        });
-        await afterPublish(cfg);
-        return { status: 200, data: row };
-      },
-    },
-    {
-      method: 'POST',
-      pattern: /^\/meta\/defs\/([^/]+)\/rollback$/,
-      handler: async ({ params, body }) => {
-        if (!body || typeof body !== 'object' || Array.isArray(body) || body.version == null) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: '缺 version' } };
-        }
-        const version = Number(body.version);
-        if (!Number.isInteger(version)) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: `version 须为整数，收到 ${body.version}` } };
-        }
-        const name = decodeURIComponent(params[0]);
-        // 对外仍是 404 + 原错误文案；判据是「这个版本到底存不存在」，不靠宿主错误文案分档
-        const history = await store.listDefs({ tenant: cfg.tenant, env: cfg.env, name });
-        if (!history.some((r) => r.version === version)) {
-          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${version}` } };
-        }
-        const row = await store.rollbackTo({
-          tenant: cfg.tenant,
-          env: cfg.env,
-          name,
-          version,
-          actor: body.actor,
-        });
-        await afterPublish(cfg);
-        return { status: 200, data: row };
-      },
-    },
-    {
-      method: 'GET',
-      pattern: /^\/meta\/workflowDefs$/,
-      handler: async ({ query }) => {
-        const name = readNameQuery(query);
-        const rows = await store.listWorkflowDefs({
-          tenant: cfg.tenant, env: cfg.env, name,
-        });
-        return { status: 200, data: rows };
-      },
-    },
-    {
-      method: 'POST',
-      pattern: /^\/meta\/workflowDefs$/,
-      handler: async ({ body }) => {
-        if (!body || typeof body !== 'object' || Array.isArray(body)) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: '请求体须为 JSON 对象 {defn, actor?}' } };
-        }
-        if (!body.defn || typeof body.defn !== 'object' || typeof body.defn.name !== 'string' || !body.defn.name) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: '缺 defn 或 defn.name（非空字符串）' } };
-        }
-        if (containsFunction(body.defn)) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: 'defn 含函数值，不可持久化（计算列/回调请写 fnRef 字符串，见 spec/00）' } };
-        }
-        const row = await store.persistWorkflowDef(body.defn, {
-          tenant: cfg.tenant, env: cfg.env, actor: body.actor,
-        });
-        await afterPublish(cfg);
-        return { status: 200, data: row };
-      },
-    },
-    {
-      method: 'POST',
-      pattern: /^\/meta\/workflowDefs\/([^/]+)\/rollback$/,
-      handler: async ({ params, body }) => {
-        if (!body || typeof body !== 'object' || Array.isArray(body) || body.version == null) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: '缺 version' } };
-        }
-        const version = Number(body.version);
-        if (!Number.isInteger(version)) {
-          return { status: 400, error: { code: 'BAD_REQUEST', message: `version 须为整数，收到 ${body.version}` } };
-        }
-        const name = decodeURIComponent(params[0]);
-        const history = await store.listWorkflowDefs({ tenant: cfg.tenant, env: cfg.env, name });
-        if (!history.some((r) => r.version === version)) {
-          return { status: 404, error: { code: 'NOT_FOUND', message: `metadef: 版本不存在 ${name}@${version}` } };
-        }
-        const row = await store.rollbackWorkflowTo({
-          tenant: cfg.tenant, env: cfg.env, name, version, actor: body.actor,
-        });
-        await afterPublish(cfg);
-        return { status: 200, data: row };
-      },
-    },
+    ...defRoutes(cfg, 'defs', { list: 'listDefs', persist: 'persistDef', rollback: 'rollbackTo' }),
+    ...defRoutes(cfg, 'workflowDefs', { list: 'listWorkflowDefs', persist: 'persistWorkflowDef', rollback: 'rollbackWorkflowTo' }),
   ];
 }
 

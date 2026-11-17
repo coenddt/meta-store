@@ -7,28 +7,13 @@
  * 用独立库 `meta_store_wfdefs`，跑完 dropDatabase。
  */
 
-const test = require('node:test');
-const assert = require('node:assert');
-const { MongoClient } = require('mongodb');
-const { init, store } = require('nodejs-store');
-const { createServer } = require('../src/index');
+const {
+  test, assert, store, mongoReachable, withControlPlane,
+} = require('./helpers/shell');
 
 const URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017';
 const DB = 'meta_store_wfdefs';
 const CFG = { tenant: 't-wf', env: 'dev', dbName: DB, mongoUri: URI, reloadHook: null };
-
-async function canConnect() {
-  const c = new MongoClient(URI, { serverSelectionTimeoutMS: 1500 });
-  try {
-    await c.connect();
-    await c.db(DB).command({ ping: 1 });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await c.close().catch(() => {});
-  }
-}
 
 /** 最小合法 workflow defn（注册期白名单通过） */
 function wf(name, gql = 'Item(){ _id }') {
@@ -36,39 +21,23 @@ function wf(name, gql = 'Item(){ _id }') {
 }
 
 test('控制面 workflowDefs 闭环：save → list → rollback', async (t) => {
-  if (!(await canConnect())) {
+  if (!(await mongoReachable(URI, DB))) {
     t.skip('本地 Mongo 不可达，跳过');
     return;
   }
 
-  const client = new MongoClient(URI);
-  await client.connect();
-  const db = client.db(DB);
-  await db.dropDatabase();
-  await init(db);
-  store.ensureBuiltins();
-
-  // B1 前置：rollback 会触发 workflow.register 的注册期可规划性校验，
-  // WfSmoke 的 gql `Item(){ _id }`（及 v2 的 `Item(){ _id title }`）要求 Item 已注册。
-  store.register({
-    name: 'Item', collection: 'items', idPrefix: 'it',
-    fields: { _id: { type: 'string' }, title: { type: 'string' } },
-  });
-
-  const server = createServer(CFG);
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${server.address().port}`;
-
-  const post = async (path, payload) => {
-    const r = await fetch(base + path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    return { status: r.status, json: await r.json() };
-  };
-
-  try {
+  await withControlPlane({
+    uri: URI,
+    dbName: DB,
+    cfg: CFG,
+    // B1 前置：rollback 会触发 workflow.register 的注册期可规划性校验，
+    // WfSmoke 的 gql `Item(){ _id }`（及 v2 的 `Item(){ _id title }`）要求 Item 已注册。
+    setup: () => store.register({
+      name: 'Item', collection: 'items', idPrefix: 'it',
+      fields: { _id: { type: 'string' }, title: { type: 'string' } },
+    }),
+  }, async ({ base, call }) => {
+    const post = (path, payload) => call('POST', path, payload);
     // save v1
     const r1 = await post('/meta/workflowDefs', { defn: wf('WfSmoke'), actor: 'wf' });
     assert.equal(r1.status, 200);
@@ -106,9 +75,5 @@ test('控制面 workflowDefs 闭环：save → list → rollback', async (t) => 
     const bad = await post('/meta/workflowDefs', { actor: 'x' });
     assert.equal(bad.status, 400);
     assert.equal(bad.json.error.code, 'BAD_REQUEST');
-  } finally {
-    await new Promise((r) => server.close(r));
-    await db.dropDatabase();
-    await client.close();
-  }
+  });
 });

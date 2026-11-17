@@ -7,56 +7,22 @@
  * 不可达时跳过（不误报失败）。用独立库 `meta_store_smoke`，跑完 dropDatabase。
  */
 
-const test = require('node:test');
-const assert = require('node:assert');
-const { MongoClient } = require('mongodb');
-const { init, store } = require('nodejs-store');
-const { createServer } = require('../src/index');
+const {
+  test, assert, store, mongoReachable, withControlPlane,
+} = require('./helpers/shell');
 
 const URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017';
 const DB = 'meta_store_smoke';
 const CFG = { tenant: 't-smoke', env: 'dev', dbName: DB, mongoUri: URI, reloadHook: null };
 
-async function canConnect() {
-  const c = new MongoClient(URI, { serverSelectionTimeoutMS: 1500 });
-  try {
-    await c.connect();
-    await c.db(DB).command({ ping: 1 });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await c.close().catch(() => {});
-  }
-}
-
 test('meta-store 定义治理闭环：save → list → rollback', async (t) => {
-  if (!(await canConnect())) {
+  if (!(await mongoReachable(URI, DB))) {
     t.skip('本地 Mongo 不可达，跳过冒烟');
     return;
   }
 
-  const client = new MongoClient(URI);
-  await client.connect();
-  const db = client.db(DB);
-  await db.dropDatabase();
-  await init(db);
-  store.ensureBuiltins();
-
-  const server = createServer(CFG);
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${server.address().port}`;
-
-  const post = async (path, payload) => {
-    const r = await fetch(base + path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    return { status: r.status, json: await r.json() };
-  };
-
-  try {
+  await withControlPlane({ uri: URI, dbName: DB, cfg: CFG }, async ({ base, call }) => {
+    const post = (path, payload) => call('POST', path, payload);
     // health
     const h = await fetch(`${base}/meta/health`);
     assert.equal(h.status, 200);
@@ -101,9 +67,5 @@ test('meta-store 定义治理闭环：save → list → rollback', async (t) => 
     const bad = await post('/meta/defs', { actor: 'x' });
     assert.equal(bad.status, 400);
     assert.equal(bad.json.error.code, 'BAD_REQUEST');
-  } finally {
-    await new Promise((r) => server.close(r));
-    await db.dropDatabase();
-    await client.close();
-  }
+  });
 });
