@@ -263,6 +263,7 @@ async function bootstrap(cfg) {
   return client;
 }
 
+/** 进程入口：读配置 → 建连接并装配 → listen 收口 → 打印监听地址 */
 async function main() {
   const cfg = loadConfig();
   const client = await bootstrap(cfg);
@@ -273,6 +274,7 @@ async function main() {
   // listen 成功后 address() 恒为 AddressInfo（TCP 套接字）；null 分支本就由解构抛错兜住
   const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
   console.log(`meta-store listening on http://127.0.0.1:${port} (tenant=${cfg.tenant} env=${cfg.env})`);
+  /** 优雅停机：关 HTTP → 冲在途反馈落库 → 关连接（SIGINT / SIGTERM 各挂一次） */
   const shutdown = async () => {
     await new Promise((r) => server.close(r));
     await store.flushFeedback();   // 退出前收口在途反馈落库（A3残留 / D8）
