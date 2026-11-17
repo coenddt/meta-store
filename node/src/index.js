@@ -102,6 +102,7 @@ function readNameQuery(query) {
   const name = query.get('name');
   if (name === null) return undefined;
   if (!name.trim()) {
+    /** @type {Error & { code?: string }} */
     const err = new Error('name 参数不得为空（缺省表示列出全部定义）');
     err.code = 'INVALID_BODY';
     throw err;
@@ -121,6 +122,7 @@ async function afterPublish(cfg) {
   }
   const r = await fetch(cfg.reloadHook, { method: 'POST' });
   if (!r.ok) {
+    /** @type {Error & { code?: string }} */
     const err = new Error(`ERR_RELOAD_FAILED: ${r.status}`);
     err.code = 'ERR_RELOAD_FAILED';
     throw err;
@@ -237,7 +239,9 @@ function createServer(cfg) {
         return send(res, 404, { error: { code: 'NOT_FOUND', message: `未命中端点: ${req.method} ${url.pathname}` } });
       }
       const body = req.method === 'POST' ? await readJsonBody(req) : null;
-      const out = await route.handler({ req, res, url, params: url.pathname.match(route.pattern).slice(1), query: url.searchParams, body });
+      // 各 route handler 共用同一上下文包（含 req / res）；buildRoutes 里声明的只用到其中部分键，
+      // 调用侧按开放形状透传整个包（运行期行为不变）
+      const out = await /** @type {any} */ (route.handler)({ req, res, url, params: url.pathname.match(route.pattern).slice(1), query: url.searchParams, body });
       if (out.error) return send(res, out.status, { error: out.error });
       return send(res, out.status, { data: out.data });
     } catch (err) {
@@ -263,8 +267,11 @@ async function main() {
   const cfg = loadConfig();
   const client = await bootstrap(cfg);
   const server = createServer(cfg);
-  await new Promise((resolve) => server.listen(cfg.port, '127.0.0.1', resolve));
-  const { port } = server.address();
+  // listen 的 listeningListener 声明为 `() => void`，Promise executor 的 resolve 形参为
+  // `(value: unknown) => void`（参数数超过目标）；运行期 listen 调用回调时恒不传实参，等价收口
+  await new Promise((resolve) => server.listen(cfg.port, '127.0.0.1', /** @type {() => void} */ (resolve)));
+  // listen 成功后 address() 恒为 AddressInfo（TCP 套接字）；null 分支本就由解构抛错兜住
+  const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
   console.log(`meta-store listening on http://127.0.0.1:${port} (tenant=${cfg.tenant} env=${cfg.env})`);
   const shutdown = async () => {
     await new Promise((r) => server.close(r));
