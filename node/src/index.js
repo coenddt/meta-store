@@ -94,7 +94,6 @@ function readNameQuery(query) {
  */
 async function afterPublish(cfg) {
   if (!cfg.reloadHook) {
-    // eslint-disable-next-line no-console
     console.warn('meta-store: 未配置 META_RELOAD_HOOK，新定义对协议面不可见（需手动重装配）');
     return;
   }
@@ -273,7 +272,6 @@ async function main() {
   const server = createServer(cfg);
   await new Promise((resolve) => server.listen(cfg.port, '127.0.0.1', resolve));
   const { port } = server.address();
-  // eslint-disable-next-line no-console
   console.log(`meta-store listening on http://127.0.0.1:${port} (tenant=${cfg.tenant} env=${cfg.env})`);
   const shutdown = async () => {
     await new Promise((r) => server.close(r));
@@ -287,7 +285,6 @@ async function main() {
 
 if (require.main === module) {
   main().catch((err) => {
-    // eslint-disable-next-line no-console
     console.error(err);
     process.exit(1);
   });
