@@ -48,10 +48,18 @@ function containsFunction(value, seen = new Set()) {
   return Object.values(value).some((v) => containsFunction(v, seen));
 }
 
-/** 错误 → {status, code, message}（spec/00 映射表；message 原样透传，不圆场） */
-function mapError(err) {
-  const message = err && err.message != null ? String(err.message) : null;
-  const code = (err && (err.code || err.name)) || 'INTERNAL';
+/** 安全取 message：null 安全且统一 String 化（mapError 用） */
+function _messageOf(err) {
+  return err && err.message != null ? String(err.message) : null;
+}
+
+/** 取映射键：err.code 优先、err.name 兜底、再兜 INTERNAL（mapError 用） */
+function _codeOf(err) {
+  return (err && (err.code || err.name)) || 'INTERNAL';
+}
+
+/** 403 档判定（spec/00）：ERR_PERMISSION 前缀；权限类同档 NoContext。命中返回映射，未命中返回 null */
+function _map403(err, message) {
   if (message && message.startsWith('ERR_PERMISSION:')) {
     return { status: 403, code: 'PERMISSION', message };
   }
@@ -60,9 +68,23 @@ function mapError(err) {
   if ((err && err.code === 'no_context') || (message && message.startsWith('ERR_NO_CONTEXT:'))) {
     return { status: 403, code: 'NO_CONTEXT', message };
   }
+  return null;
+}
+
+/** 409 档判定：唯一键冲突（mongo 11000 / DUPLICATE_KEY / message 正则兜底）。命中返回映射，未命中返回 null */
+function _map409(code, message) {
   if (code === 11000 || code === 'DUPLICATE_KEY' || /duplicate key|UNIQUE constraint failed/i.test(message || '')) {
     return { status: 409, code: 'CONFLICT', message };
   }
+  return null;
+}
+
+/** 错误 → {status, code, message}（spec/00 映射表；message 原样透传，不圆场） */
+function mapError(err) {
+  const message = _messageOf(err);
+  const code = _codeOf(err);
+  const hit = _map403(err, message) || _map409(code, message);
+  if (hit) return hit;
   if (code === 'INVALID_BODY') {
     return { status: 400, code: 'BAD_REQUEST', message };
   }
