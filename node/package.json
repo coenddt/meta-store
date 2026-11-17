@@ -3,6 +3,16 @@
   "version": "0.3.0",
   "description": "meta-store definition control plane (single (tenant, env) instance) — HTTP governance API (publish/list/rollback) over nodejs-store metadef",
   "main": "src/index.js",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "require": "./src/index.js",
+      "default": "./src/index.js"
+    },
+    "./package.json": "./package.json",
+    "./*": "./*"
+  },
   "files": [
     "src"
   ],
