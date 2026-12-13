@@ -3,7 +3,6 @@ package metastore
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -167,7 +166,7 @@ func readName(u *url.URL) (*string, error) {
 }
 
 func readPublishBody(r *http.Request) (PublishBody, error) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	raw, err := readBody(r)
 	if err != nil {
 		return PublishBody{}, err
 	}

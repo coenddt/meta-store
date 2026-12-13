@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+
+	coremetadef "github.com/coenddt/go-store/metadef"
 )
 
 // Error is the stable control-plane error payload.
@@ -31,7 +33,8 @@ func MapError(err error) (int, string, any) {
 	}
 	var bad *badRequest
 	var metaDef *MetaDefError
-	if errors.As(err, &bad) || errors.As(err, &metaDef) || code == "INVALID_BODY" {
+	var coreMetaDef *coremetadef.MetaDefError
+	if errors.As(err, &bad) || errors.As(err, &metaDef) || errors.As(err, &coreMetaDef) || code == "INVALID_BODY" {
 		return http.StatusBadRequest, "BAD_REQUEST", message
 	}
 	var notFound *VersionNotFound
@@ -50,8 +53,13 @@ func hostCode(err error) string {
 		return coder.Code()
 	}
 	var legacy interface{ ErrorCode() string }
-	if errors.As(err, &legacy) {
+	if errors.As(err, &legacy) && legacy.ErrorCode() != "" {
 		return legacy.ErrorCode()
+	}
+	// Node _codeOf: err.code first, err.name as the fallback protocol code.
+	var named interface{ ErrorName() string }
+	if errors.As(err, &named) {
+		return named.ErrorName()
 	}
 	return ""
 }

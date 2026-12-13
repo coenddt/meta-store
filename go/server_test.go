@@ -2,10 +2,13 @@ package metastore
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	coremetadef "github.com/coenddt/go-store/metadef"
 )
 
 func newTestServer(t *testing.T, store DefinitionStore, hook string) *Server {
@@ -76,6 +79,39 @@ func TestPublishValidation(t *testing.T) {
 	}
 }
 
+type metaNamedError struct{ name, code string }
+
+func (e *metaNamedError) Error() string     { return "host denied" }
+func (e *metaNamedError) ErrorName() string { return e.name }
+func (e *metaNamedError) ErrorCode() string { return e.code }
+
+func TestTypedPermissionNamesAndTrailingJSON(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{&metaNamedError{name: "PermissionError"}, 500, "PermissionError"},
+		{&metaNamedError{name: "NoContextError"}, 500, "NoContextError"},
+		{&metaNamedError{code: "no_context"}, 403, "NO_CONTEXT"},
+	} {
+		status, code, _ := MapError(tc.err)
+		if status != tc.status || code != tc.code {
+			t.Fatalf("err=%+v status=%d code=%s", tc.err, status, code)
+		}
+	}
+	server := newTestServer(t, newFakeStore(), "")
+	for _, body := range []string{
+		`{"defn":{"name":"U"}} {}`,
+		`{"defn":{"name":"U"}} garbage`,
+	} {
+		rec := request(t, server.Handler(), http.MethodPost, "/meta/defs", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("trailing body %q status=%d body=%s", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func TestRollbackPrecheckAndAppend(t *testing.T) {
 	store := newFakeStore()
 	server := newTestServer(t, store, "")
@@ -96,6 +132,25 @@ func TestRollbackPrecheckAndAppend(t *testing.T) {
 	rec = request(t, handler, http.MethodPost, "/meta/defs/User/rollback", `{"version":1.5}`)
 	if rec.Code != 400 {
 		t.Fatalf("float version %d", rec.Code)
+	}
+}
+
+func TestCoreMetaDefErrorAndNumericStringVersion(t *testing.T) {
+	status, code, _ := MapError(fmt.Errorf("persist: %w", &coremetadef.MetaDefError{Message: "bad fields"}))
+	if status != 400 || code != "BAD_REQUEST" {
+		t.Fatalf("core MetaDefError status=%d code=%s", status, code)
+	}
+	store := newFakeStore()
+	server := newTestServer(t, store, "")
+	handler := server.Handler()
+	_ = request(t, handler, http.MethodPost, "/meta/defs", `{"defn":{"name":"User","v":1}}`)
+	rec := request(t, handler, http.MethodPost, "/meta/defs/User/rollback", `{"version":"1"}`)
+	if rec.Code != 200 {
+		t.Fatalf("numeric string version %d %s", rec.Code, rec.Body.String())
+	}
+	rec = request(t, handler, http.MethodPost, "/meta/defs/User/rollback", `{"version":"abc"}`)
+	if rec.Code != 400 {
+		t.Fatalf("invalid string version %d %s", rec.Code, rec.Body.String())
 	}
 }
 

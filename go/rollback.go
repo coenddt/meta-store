@@ -1,7 +1,6 @@
 package metastore
 
 import (
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,7 +24,7 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request, family family,
 		http.NotFound(w, r)
 		return
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	raw, err := readBody(r)
 	if err != nil {
 		sendError(w, err)
 		return
